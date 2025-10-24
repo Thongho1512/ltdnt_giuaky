@@ -4,12 +4,13 @@ version: 0.1.2
 homepage: https://github.com/fenicfelix/smart_edge_alert
 
 environment:
-  sdk: '>=3.2.5 <4.0.0'
+  sdk: ">=3.2.5 <4.0.0"
   flutter: ">=1.17.0"
 
 dependencies:
   flutter:
     sdk: flutter
+  logger: ^2.4.0
 
 dev_dependencies:
   flutter_test:
