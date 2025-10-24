@@ -5,13 +5,11 @@ import 'firebase_options.dart';
 import 'services/firestore_service.dart';
 import 'models/notification_model.dart';
 import 'pages/admin_notification_page.dart';
-import 'widgets/auto_notification_widget.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   try {
-    // Khởi tạo Firebase
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
     );
@@ -41,11 +39,7 @@ class MyApp extends StatelessWidget {
           ),
         ),
       ),
-      home: const AutoNotificationWidget(
-        child: MyHomePage(title: 'Smart Edge Alert + Firestore'),
-        // showOnStart: false, // Không tự động hiển thị khi mở app
-        // checkInterval: Duration(seconds: 30),
-      ),
+      home: const MyHomePage(title: 'Smart Edge Alert + Firestore'),
     );
   }
 }
@@ -61,51 +55,61 @@ class MyHomePage extends StatefulWidget {
 class _MyHomePageState extends State<MyHomePage> {
   final FirestoreService _firestoreService = FirestoreService();
   List<NotificationModel> _notifications = [];
-  bool _isLoading = true;
-  String _errorMessage = '';
+  bool _isLoading = false;
 
   @override
   void initState() {
     super.initState();
-    _loadNotifications();
-  }
-
-  /// Load thông báo từ Firestore với Stream (realtime)
-  void _loadNotifications() {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = '';
+    // Load dữ liệu sau khi UI đã render
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadNotifications();
     });
-
-    _firestoreService.getActiveNotificationsStream().listen(
-      (notifications) {
-        if (mounted) {
-          setState(() {
-            _notifications = notifications;
-            _isLoading = false;
-          });
-        }
-      },
-      onError: (error) {
-        if (mounted) {
-          setState(() {
-            _isLoading = false;
-            _errorMessage = 'Lỗi tải thông báo: $error';
-          });
-          _showErrorSnackBar(_errorMessage);
-        }
-      },
-    );
   }
 
-  /// Hiển thị thông báo từ Firestore
+  /// Load thông báo từ Firestore (dùng Future thay vì Stream)
+  Future<void> _loadNotifications() async {
+    if (!mounted) return;
+
+    setState(() => _isLoading = true);
+
+    try {
+      print('🔍 Loading notifications...');
+
+      final notifications = await _firestoreService
+          .getActiveNotifications()
+          .timeout(
+            const Duration(seconds: 10),
+            onTimeout: () {
+              print('⏱️ Timeout loading notifications');
+              return [];
+            },
+          );
+
+      if (mounted) {
+        setState(() {
+          _notifications = notifications;
+          _isLoading = false;
+        });
+        print('✅ Loaded ${notifications.length} notifications');
+      }
+    } catch (e) {
+      print('❌ Error loading notifications: $e');
+      if (mounted) {
+        setState(() => _isLoading = false);
+        _showErrorSnackBar('Lỗi tải thông báo: $e');
+      }
+    }
+  }
+
   void _showNotificationFromFirestore(NotificationModel notification) {
     if (!mounted) return;
 
+    print('📢 Displaying: ${notification.title}');
+
     SmartEdgeAlert.show(
       context,
-      title: notification.title,
-      description: notification.description,
+      title: notification.title ?? 'Thông báo',
+      description: notification.description ?? '',
       icon: notification.getIconData(),
       backgroundColor: notification.getBackgroundColor(),
       gravity: notification.getGravity(),
@@ -114,69 +118,79 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  /// Hiển thị thông báo có priority cao nhất
-  void _showHighestPriorityNotification() async {
+  Future<void> _showHighestPriorityNotification() async {
+    if (_notifications.isEmpty) {
+      _showInfoSnackBar('Không có thông báo nào');
+      return;
+    }
+
+    // Đã được sort theo priority rồi, lấy phần tử đầu tiên
+    final notification = _notifications.first;
+    print(
+      '✅ Showing highest priority: ${notification.title} (P${notification.priority})',
+    );
+    _showNotificationFromFirestore(notification);
+  }
+
+  Future<void> _showLatestNotification() async {
+    if (_notifications.isEmpty) {
+      _showInfoSnackBar('Không có thông báo nào');
+      return;
+    }
+
     setState(() => _isLoading = true);
 
-    final notification = await _firestoreService
-        .getHighestPriorityNotification();
+    try {
+      final notification = await _firestoreService.getLatestNotification();
+      setState(() => _isLoading = false);
 
-    setState(() => _isLoading = false);
-
-    if (notification != null) {
-      _showNotificationFromFirestore(notification);
-    } else {
-      _showInfoSnackBar('Không có thông báo nào');
+      if (notification != null) {
+        print('✅ Showing latest: ${notification.title}');
+        _showNotificationFromFirestore(notification);
+      } else {
+        _showInfoSnackBar('Không có thông báo nào');
+      }
+    } catch (e) {
+      setState(() => _isLoading = false);
+      _showErrorSnackBar('Lỗi: $e');
     }
   }
 
-  /// Hiển thị thông báo mới nhất
-  void _showLatestNotification() async {
-    setState(() => _isLoading = true);
-
-    final notification = await _firestoreService.getLatestNotification();
-
-    setState(() => _isLoading = false);
-
-    if (notification != null) {
-      _showNotificationFromFirestore(notification);
-    } else {
-      _showInfoSnackBar('Không có thông báo nào');
-    }
-  }
-
-  /// Hiển thị tất cả thông báo lần lượt
-  void _showAllNotifications() async {
+  Future<void> _showAllNotifications() async {
     if (_notifications.isEmpty) {
       _showInfoSnackBar('Không có thông báo nào');
       return;
     }
 
     _showInfoSnackBar('Đang hiển thị ${_notifications.length} thông báo...');
+    print('📢 Showing ${_notifications.length} notifications');
 
     for (int i = 0; i < _notifications.length; i++) {
-      await Future.delayed(Duration(milliseconds: i * 600));
-      if (mounted) {
-        _showNotificationFromFirestore(_notifications[i]);
+      if (!mounted) break;
+
+      _showNotificationFromFirestore(_notifications[i]);
+
+      if (i < _notifications.length - 1) {
+        await Future.delayed(const Duration(milliseconds: 2000));
       }
     }
   }
 
-  /// Hiển thị một thông báo ngẫu nhiên
   void _showRandomNotification() {
     if (_notifications.isEmpty) {
       _showInfoSnackBar('Không có thông báo nào');
       return;
     }
 
-    final random = (_notifications.length * DateTime.now().millisecond / 1000)
-        .floor();
-    final notification = _notifications[random % _notifications.length];
+    final random =
+        DateTime.now().millisecondsSinceEpoch % _notifications.length;
+    final notification = _notifications[random];
+
+    print('🎲 Random: ${notification.title}');
     _showNotificationFromFirestore(notification);
   }
 
-  /// Thêm thông báo mẫu
-  void _addSampleNotification() async {
+  Future<void> _addSampleNotification() async {
     final samples = [
       NotificationModel(
         id: '',
@@ -216,22 +230,24 @@ class _MyHomePageState extends State<MyHomePage> {
       ),
     ];
 
-    final random = (samples.length * DateTime.now().millisecond / 1000).floor();
-    final notification = samples[random % samples.length];
+    final random = DateTime.now().millisecondsSinceEpoch % samples.length;
+    final notification = samples[random];
 
     setState(() => _isLoading = true);
     final id = await _firestoreService.addNotification(notification);
     setState(() => _isLoading = false);
 
     if (id != null) {
+      print('✅ Added: $id');
       _showSuccessSnackBar('Đã thêm thông báo mới!');
+      // Reload lại danh sách
+      _loadNotifications();
     } else {
       _showErrorSnackBar('Lỗi khi thêm thông báo');
     }
   }
 
-  /// Xóa thông báo
-  void _deleteNotification(String id, String title) async {
+  Future<void> _deleteNotification(String id, String title) async {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -258,21 +274,20 @@ class _MyHomePageState extends State<MyHomePage> {
 
       if (success) {
         _showSuccessSnackBar('Đã xóa thông báo');
+        _loadNotifications();
       } else {
         _showErrorSnackBar('Lỗi khi xóa thông báo');
       }
     }
   }
 
-  /// Mở trang Admin
   void _openAdminPage() {
     Navigator.push(
       context,
       MaterialPageRoute(builder: (context) => const AdminNotificationPage()),
-    );
+    ).then((_) => _loadNotifications()); // Reload khi quay lại
   }
 
-  /// Hiển thị SnackBar thông tin
   void _showInfoSnackBar(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -290,7 +305,6 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  /// Hiển thị SnackBar lỗi
   void _showErrorSnackBar(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -308,7 +322,6 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  /// Hiển thị SnackBar thành công
   void _showSuccessSnackBar(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -341,7 +354,7 @@ class _MyHomePageState extends State<MyHomePage> {
           IconButton(
             icon: const Icon(Icons.admin_panel_settings),
             onPressed: _openAdminPage,
-            tooltip: 'Quản lý thông báo',
+            tooltip: 'Quản lý',
           ),
         ],
       ),
@@ -357,29 +370,19 @@ class _MyHomePageState extends State<MyHomePage> {
               ),
             )
           : RefreshIndicator(
-              onRefresh: () async {
-                _loadNotifications();
-                await Future.delayed(const Duration(seconds: 1));
-              },
+              onRefresh: _loadNotifications,
               child: SingleChildScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Card thông tin
                     _buildInfoCard(),
                     const SizedBox(height: 20),
-
-                    // Các nút hiển thị thông báo
                     _buildDisplaySection(),
                     const SizedBox(height: 20),
-
-                    // Các nút quản lý
                     _buildManagementSection(),
                     const SizedBox(height: 20),
-
-                    // Danh sách thông báo
                     _buildNotificationList(),
                   ],
                 ),
@@ -388,7 +391,6 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  /// Build card thông tin
   Widget _buildInfoCard() {
     return Card(
       color: Colors.blue.shade50,
@@ -421,7 +423,6 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  /// Build section hiển thị thông báo
   Widget _buildDisplaySection() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -431,7 +432,6 @@ class _MyHomePageState extends State<MyHomePage> {
           style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: 12),
-
         ElevatedButton.icon(
           onPressed: _showHighestPriorityNotification,
           icon: const Icon(Icons.priority_high),
@@ -444,7 +444,6 @@ class _MyHomePageState extends State<MyHomePage> {
           ),
         ),
         const SizedBox(height: 8),
-
         ElevatedButton.icon(
           onPressed: _showLatestNotification,
           icon: const Icon(Icons.new_releases),
@@ -457,7 +456,6 @@ class _MyHomePageState extends State<MyHomePage> {
           ),
         ),
         const SizedBox(height: 8),
-
         ElevatedButton.icon(
           onPressed: _showRandomNotification,
           icon: const Icon(Icons.shuffle),
@@ -470,7 +468,6 @@ class _MyHomePageState extends State<MyHomePage> {
           ),
         ),
         const SizedBox(height: 8),
-
         ElevatedButton.icon(
           onPressed: _showAllNotifications,
           icon: const Icon(Icons.all_inclusive),
@@ -486,7 +483,6 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  /// Build section quản lý
   Widget _buildManagementSection() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -496,7 +492,6 @@ class _MyHomePageState extends State<MyHomePage> {
           style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: 12),
-
         Row(
           children: [
             Expanded(
@@ -530,7 +525,6 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  /// Build danh sách thông báo
   Widget _buildNotificationList() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -540,7 +534,6 @@ class _MyHomePageState extends State<MyHomePage> {
           style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: 12),
-
         if (_notifications.isEmpty)
           Card(
             child: Padding(
@@ -577,7 +570,6 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  /// Build card cho mỗi thông báo
   Widget _buildNotificationCard(NotificationModel notif) {
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -588,7 +580,6 @@ class _MyHomePageState extends State<MyHomePage> {
           padding: const EdgeInsets.all(12),
           child: Row(
             children: [
-              // Icon
               Container(
                 width: 56,
                 height: 56,
@@ -599,8 +590,6 @@ class _MyHomePageState extends State<MyHomePage> {
                 child: Icon(notif.getIconData(), color: Colors.white, size: 28),
               ),
               const SizedBox(width: 16),
-
-              // Content
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -654,8 +643,6 @@ class _MyHomePageState extends State<MyHomePage> {
                   ],
                 ),
               ),
-
-              // Actions
               Column(
                 children: [
                   IconButton(
@@ -678,7 +665,6 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  /// Build badge nhỏ
   Widget _buildBadge(
     IconData icon,
     String text,
